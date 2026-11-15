@@ -1,0 +1,39 @@
+{
+    "agent": "RLAagent_0",
+    "activeProfile": {
+        "competition": "Youth",
+        "agentAssignment": "SingleAsset",
+        "trainer": "HandyRL on CUDA GPU",
+        "opponent": "Agents/BenchMark",
+        "plannedEpisodes": 100,
+        "trainingConfig": "training_config.yaml",
+        "learningConfig": "configs/seminar_learning_config_S.json",
+        "inferenceModelConfig": "RLAagent_0/model_config.yaml",
+        "agentConfig": "RLAagent_0/agent_config.json",
+        "runtimeArgs": "RLAagent_0/args.json",
+        "rewardConfig": "reward_config.json"
+    },
+    "availableVariants": {
+        "missions": [
+            "configs/R8_contest_open_mission_config.json",
+            "configs/R8_contest_youth_mission_config.json"
+        ],
+        "assetPlaceholders": [
+            "configs/R8_contest_open_asset_placeholder.json",
+            "configs/R8_contest_youth_asset_placeholder.json"
+        ],
+        "assignmentExamples": [
+            "configs/R8_contest_learning_config_S.json",
+            "configs/R8_contest_learning_config_M.json"
+        ],
+        "rewardModels": [
+            "configs/R8_contest_agent_ruler_reward_models.json",
+            "configs/seminar_reward_models.json"
+        ]
+    },
+    "generated": {
+        "workspace": "workspace/",
+        "pythonNetworkPackage": "RLAagent_0/r8_sample_py/",
+        "checkpointName": "Learner-latest.pth"
+    }
+}

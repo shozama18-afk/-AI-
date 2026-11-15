@@ -2,12 +2,13 @@ services:
   dev1:
     build:
       context: .
-      dockerfile: dockerfiles/Dockerfile.cpu
-    deploy:
+      dockerfile: dockerfiles/Dockerfile.gpu
+    gpus: all
 
     container_name: atla5
     ports:
       - "8080:8080"
     volumes:
       - .:/workspace
+    shm_size: "8gb"
     tty: true

@@ -1,0 +1,6 @@
+workspace/
+**/__pycache__/
+*.py[cod]
+RLAagent_0/*.pth
+training.log
+docker-training-launch.log

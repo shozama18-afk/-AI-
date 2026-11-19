@@ -43,6 +43,7 @@ class SimpleRuleBasedPolicy(StandalonePolicy):
         args = args if args is not None else {}
         self.fireRangeKm = float(args.get("fireRangeKm", 60.0))
         self.marginKm = float(args.get("marginKm", 25.0))
+        self.recoveryBufferKm = float(args.get("recoveryBufferKm", 10.0))
 
         # 状態管理変数
         self.disengage_phase = 0  # 4step退避中かどうか
@@ -51,13 +52,10 @@ class SimpleRuleBasedPolicy(StandalonePolicy):
         self.prev_enemy_pos = None  # 前ステップの敵位置（絶対座標）[km]。初期値は None
         print("Hallo world!")
 
-        # turnTable（10度刻み・全36方位）
-        self.turnTable = np.array(args.get("turnTable", [
-                    -180, -170.0, -160.0, -150.0, -140.0, -130.0, -120.0, -110.0, -100.0, -90.0,
-                    -80.0, -70.0, -60.0, -50.0, -40.0, -30.0, -20.0, -10.0, 0.0,
-                    10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0,
-                    100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0, 170.0,
-                ]), dtype=np.float64)
+        # turnTable（10度刻み・全37方位）
+        self.turnTable = np.arange(-180.0, 181.0, 10.0)
+        self.boundaryRecovery = set()
+
         self.penalty = 0
 
     def reset(self):
@@ -65,17 +63,24 @@ class SimpleRuleBasedPolicy(StandalonePolicy):
         self.disengage_phase = 0
         self.disengage_step_count = 0
         self.penalty = 0
+        self.now_step = 0
+        self.prev_enemy_pos = None
+        self.boundaryRecovery.clear()
 
     def _normalize_angle(self, angle):
         """角度を [-180, 180) に正規化"""
         return (angle + 180.0) % 360.0 - 180.0
 
-    def _nearestTurnIndex(self, desiredAz):
-        """180/-180度の境界をまたいでも正確に最短インデックスを返す"""
-        desiredAz = self._normalize_angle(desiredAz)
-        diffs = (self.turnTable - desiredAz + 180.0) % 360.0 - 180.0
-        return int(np.argmin(np.abs(diffs)))
+    def _nearestTurnIndex(self, desiredAz, numTurn):
+        if numTurn != len(self.turnTable):
+            raise ValueError(
+                f"turnTable mismatch: action_space={numTurn}, policy={len(self.turnTable)}"
+            )
+        diffs = (
+            self.turnTable - desiredAz + 180.0
+        ) % 360.0 - 180.0
 
+        return int(np.argmin(np.abs(diffs)))
     def step(
         self,
         observation,
@@ -90,6 +95,7 @@ class SimpleRuleBasedPolicy(StandalonePolicy):
         enemy = np.asarray(observation["enemy"], dtype=np.float64)
         threat = np.asarray(observation["threat"], dtype=np.float64)
 
+        numTurn = int(action_space["turn"].n)
         numSpeed = int(action_space["speed"].n)
 
         # デフォルト値
@@ -222,15 +228,28 @@ class SimpleRuleBasedPolicy(StandalonePolicy):
 
         # 【⑤ エリア外防止（最優先）】場外ラインが近づいたらエリア中央へ回頭
         marginSide, marginFront, marginBack = own[5], own[6], own[7]
-        if marginFront < self.marginKm:
-            desiredAz = 100.0 if own[1] < 0.0 else -100.0
+        nearBoundary = (
+            marginSide < self.marginKm
+            or marginFront < self.marginKm
+            or marginBack < self.marginKm
+        )
+        safelyInside = (
+            marginSide > self.marginKm + self.recoveryBufferKm
+            and marginFront > self.marginKm + self.recoveryBufferKm
+            and marginBack > self.marginKm + self.recoveryBufferKm
+        )
+        if nearBoundary:
+            self.boundaryRecovery.add(agentFullName)
+        elif safelyInside:
+            self.boundaryRecovery.discard(agentFullName)
+
+        if agentFullName in self.boundaryRecovery:
+            # scissor_attack_2の最優先回避を踏襲しつつ、横流しではなく
+            # 戦域中央へ直接向けて前方・側方の同時越境を防ぐ。
+            desiredAz = degrees(atan2(-own[1], -own[0]))
             speedIndex = numSpeed - 1
-        elif marginBack < self.marginKm:
-            desiredAz = 0.0
-            speedIndex = numSpeed - 1
-        elif marginSide < self.marginKm:
-            desiredAz = -60.0 if own[1] > 0.0 else 60.0
-            speedIndex = numSpeed - 1
+            self.penalty = 0
+            self.disengage_phase = 0
 
         #外苑に近づいたとき、ペナルティをリセットして、離脱フェーズをキャンセルする。
         if marginFront < self.marginKm + 30 or marginBack < self.marginKm + 30 or marginSide < self.marginKm + 30:
@@ -247,7 +266,7 @@ class SimpleRuleBasedPolicy(StandalonePolicy):
         # =========================================================================
 
         # 1. 目標角度を旋回インデックスに変換
-        turnIndex = self._nearestTurnIndex(desiredAz)
+        turnIndex = self._nearestTurnIndex(desiredAz, numTurn)
 
         # 2. 【② 射撃判定】敵が射程内 & MWS警報なし & 離脱中でなければ発砲
         if (

@@ -1,4 +1,5 @@
 {
     "fireRangeKm": 80.0,
-    "marginKm": 25.0
+    "marginKm": 30.0,
+    "recoveryBufferKm": 10.0
 }

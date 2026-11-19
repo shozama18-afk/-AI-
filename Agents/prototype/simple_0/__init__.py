@@ -72,6 +72,12 @@ class SimpleRuleBasedPolicy(StandalonePolicy):
         self.fireRangeKm = float(args.get("fireRangeKm", 80.0))
         # 場外ラインまでの余裕がこの値[km]を下回ったら戦域中央側へ戻す
         self.marginKm = float(args.get("marginKm", 25.0))
+        self.recoveryBufferKm = float(args.get("recoveryBufferKm", 10.0))
+        self.turnTable = np.arange(-180.0, 181.0, 10.0)
+        self.boundaryRecovery = set()
+
+    def reset(self):
+        self.boundaryRecovery.clear()
 
     def step(self, observation, reward, done, info,
              agentFullName, observation_space, action_space):
@@ -101,16 +107,26 @@ class SimpleRuleBasedPolicy(StandalonePolicy):
         # 上で決めた方位を上書きして戦域中央側へ戻す。
         #   own[5] = 横方向の余裕[km], own[6] = 前方の余裕, own[7] = 後方の余裕
         marginSide, marginFront, marginBack = own[5], own[6], own[7]
-        if marginFront < self.marginKm:
-            # 敵陣側に出過ぎている: 横に流して前進を止める
-            desiredAz = 90.0 if own[1] < 0.0 else -90.0
-        elif marginBack < self.marginKm:
-            # 自陣側に下がり過ぎている: 敵陣方向へ戻す
-            desiredAz = 0.0
-        if marginSide < self.marginKm:
-            # 横に出過ぎている: 中央側へ寄せながら前進する
-            desiredAz = -60.0 if own[1] > 0.0 else 60.0
+        nearBoundary = (
+            marginSide < self.marginKm
+            or marginFront < self.marginKm
+            or marginBack < self.marginKm
+        )
+        safelyInside = (
+            marginSide > self.marginKm + self.recoveryBufferKm
+            and marginFront > self.marginKm + self.recoveryBufferKm
+            and marginBack > self.marginKm + self.recoveryBufferKm
+        )
+        if nearBoundary:
+            self.boundaryRecovery.add(agentFullName)
+        elif safelyInside:
+            self.boundaryRecovery.discard(agentFullName)
 
+        if agentFullName in self.boundaryRecovery:
+            # scissor_attack_2同様に通常戦術より場外回避を優先する。
+            # 横流しではなく戦域中央へ直接向き、十分内側まで復帰を続ける。
+            desiredAz = np.degrees(np.arctan2(-own[1], -own[0]))
+            speedIndex = numSpeed - 1
         # ---- 方位の選択肢のうち、最も desiredAz に近いものを選ぶ ----
         turnIndex = self._nearestTurnIndex(desiredAz, numTurn)
 
@@ -123,21 +139,10 @@ class SimpleRuleBasedPolicy(StandalonePolicy):
         return {"turn": turnIndex, "speed": speedIndex, "target": targetIndex}
 
     def _nearestTurnIndex(self, desiredAz, numTurn):
-        """turnTable の選択肢のうち desiredAz に角度が最も近いものの index を返す。
-
-        Policy 側は turnTable の中身を知らないので、選択肢が
-        [-180, -135, -90, -45, 0, 45, 90, 135] 度で等間隔に並んでいると仮定して
-        index を逆算している(config.json の turnTable を変える場合はここも見直すこと)。
-        """
-        # -180 <= az < 180 に正規化
-        az = (desiredAz + 180.0) % 360.0 - 180.0
-        step = 360.0 / numTurn
-        index = int(round((az + 180.0) / step)) % numTurn
-        return index
-    #def _nearestTurnIndex(self, desiredAz):
-        """turnTable の中から desiredAz に一番近い角度の index を動的に返す"""
-        # 360度の周回（-180度と180度の境界）を考慮した角度差を計算
-        diffs = (np.array(self.turnTable) - desiredAz + 180.0) % 360.0 - 180.0
-        
-        # 角度差の絶対値（エラー量）が最小になるインデックスを一発で取得
+        """実際のturnTableから周回を考慮した最寄り方位を返す。"""
+        if numTurn != len(self.turnTable):
+            raise ValueError(
+                f"turnTable mismatch: action_space={numTurn}, policy={len(self.turnTable)}"
+            )
+        diffs = (self.turnTable - desiredAz + 180.0) % 360.0 - 180.0
         return int(np.argmin(np.abs(diffs)))
